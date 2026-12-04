@@ -181,6 +181,15 @@ test_virtual_kernel_console_detection_is_stable (void)
 }
 
 static bool
+test_missing_kernel_console_is_not_virtual (void)
+{
+        /* ply_get_primary_kernel_console_type returns NULL when
+         * /proc/consoles is empty, as on a DGX Spark. */
+        PLY_TEST_ASSERT (!plymouthd_console_type_is_virtual (NULL));
+        return true;
+}
+
+static bool
 test_default_splash_selection_keeps_argument_precedence (void)
 {
         ply_kernel_command_line_override ("rhgb");
@@ -211,6 +220,7 @@ static const ply_test_case_t test_cases[] =
         PLY_TEST_CASE (test_show_requests_keep_kernel_argument_precedence),
         PLY_TEST_CASE (test_shell_init_detection_keeps_suffix_behavior),
         PLY_TEST_CASE (test_virtual_kernel_console_detection_is_stable),
+        PLY_TEST_CASE (test_missing_kernel_console_is_not_virtual),
         PLY_TEST_CASE (test_default_splash_selection_keeps_argument_precedence),
 };
 
