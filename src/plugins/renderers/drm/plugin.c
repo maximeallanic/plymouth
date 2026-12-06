@@ -705,6 +705,80 @@ ply_renderer_head_clear_plane_rotation (ply_renderer_backend_t *backend,
 }
 
 static bool
+plane_is_primary (ply_renderer_backend_t *backend,
+                  uint32_t                plane_id)
+{
+        drmModeObjectPropertiesPtr plane_props;
+        drmModePropertyPtr prop;
+        bool is_primary = false;
+        uint32_t i;
+
+        plane_props = drmModeObjectGetProperties (backend->device_fd, plane_id,
+                                                  DRM_MODE_OBJECT_PLANE);
+        if (!plane_props)
+                return false;
+
+        for (i = 0; i < plane_props->count_props; i++) {
+                prop = drmModeGetProperty (backend->device_fd, plane_props->props[i]);
+                if (!prop)
+                        continue;
+
+                if (strcmp (prop->name, "type") == 0)
+                        is_primary = plane_props->prop_values[i] == DRM_PLANE_TYPE_PRIMARY;
+
+                drmModeFreeProperty (prop);
+        }
+
+        drmModeFreeObjectProperties (plane_props);
+
+        return is_primary;
+}
+
+/* drmModeSetCrtc () only replaces the primary plane. The cursor and overlay
+ * planes keep whatever the previous DRM master left on this controller: at
+ * shutdown that is the compositor's hardware cursor, which then stays on top
+ * of the splash. Turn every non-primary plane of the controller off, as the
+ * kernel does when it restores its own console
+ * (drm_client_modeset_commit_atomic ()).
+ */
+static void
+ply_renderer_head_disable_other_planes (ply_renderer_backend_t *backend,
+                                        ply_renderer_head_t    *head)
+{
+        drmModePlaneResPtr plane_resources;
+        drmModePlanePtr plane;
+        uint32_t i;
+        int err;
+
+        if (drmSetClientCap (backend->device_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0)
+                return;
+
+        plane_resources = drmModeGetPlaneResources (backend->device_fd);
+        if (!plane_resources)
+                return;
+
+        for (i = 0; i < plane_resources->count_planes; i++) {
+                plane = drmModeGetPlane (backend->device_fd, plane_resources->planes[i]);
+                if (!plane)
+                        continue;
+
+                if (plane->crtc_id == head->controller_id && plane->fb_id != 0 &&
+                    !plane_is_primary (backend, plane->plane_id)) {
+                        err = drmModeSetPlane (backend->device_fd, plane->plane_id,
+                                               head->controller_id, 0, 0,
+                                               0, 0, 0, 0, 0, 0, 0, 0);
+                        ply_trace ("Disabled plane %u left on controller %u: %s",
+                                   plane->plane_id, head->controller_id,
+                                   err == 0 ? "ok" : strerror (errno));
+                }
+
+                drmModeFreePlane (plane);
+        }
+
+        drmModeFreePlaneResources (plane_resources);
+}
+
+static bool
 ply_renderer_head_set_scan_out_buffer (ply_renderer_backend_t *backend,
                                        ply_renderer_head_t    *head,
                                        uint32_t                buffer_id)
@@ -741,6 +815,7 @@ ply_renderer_head_set_scan_out_buffer (ply_renderer_backend_t *backend,
         }
 
         ply_renderer_head_clear_plane_rotation (backend, head);
+        ply_renderer_head_disable_other_planes (backend, head);
         return true;
 }
 
