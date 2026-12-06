@@ -1,5 +1,5 @@
 /* two-step-keys-test.c - tests the ThrobberDuration, ProgressBarRoundedEnds
- * ShowPromptText, AnimatePrompt and PromptTransitionOffset keys of the
+ * ShowPromptText, AnimatePrompt, PromptTransitionOffset and AnimateProgress keys of the
  * two-step plugin, and the look of the prompt transitions
  *
  * Copyright (C) 2026 Maxime Allanic <7780671+maximeallanic@users.noreply.github.com>
@@ -124,6 +124,7 @@ main (void)
         plugin = create_plugin_from ("");
         expect (!plugin->animate_prompt, "prompts are not animated by default");
         expect (plugin->prompt_transition_offset == 0, "no transition offset by default");
+        expect (!plugin->animate_progress, "the animation does not fade by default");
         destroy_plugin (plugin);
 
         plugin = create_plugin_from ("AnimatePrompt=true\nPromptTransitionOffset=64\n");
@@ -131,36 +132,62 @@ main (void)
         expect (plugin->prompt_transition_offset == 64, "PromptTransitionOffset=64 is read");
         destroy_plugin (plugin);
 
+        plugin = create_plugin_from ("AnimateProgress=true\n");
+        expect (plugin->animate_progress, "AnimateProgress=true is read");
+        destroy_plugin (plugin);
+
         {
                 prompt_look_t look;
 
-                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, true, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, true, 64, 1.0);
                 expect (look.prompt_opacity == 1.0 && look.animation_opacity == 0.0 && look.prompt_offset == 0.0,
                         "no transition: the prompt alone");
-                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, false, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, false, 64, 1.0);
                 expect (look.prompt_opacity == 0.0 && look.animation_opacity == 1.0,
                         "no transition: the animation alone");
 
-                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.0, true, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.0, true, 64, 1.0);
                 expect (look.prompt_opacity == 0.0 && look.prompt_offset == 64.0 && look.animation_opacity == 1.0,
                         "in, start: prompt clear, 64 px low, animation full");
-                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.075, true, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.075, true, 64, 1.0);
                 expect (look.animation_opacity == 0.0 && look.prompt_opacity > 0.0 && look.prompt_opacity < 1.0,
                         "in, 75 ms: animation gone, prompt fading in");
-                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.250, true, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.250, true, 64, 1.0);
                 expect (look.prompt_opacity == 1.0 && look.prompt_offset == 0.0,
                         "in, 250 ms: prompt in place");
 
-                look = get_prompt_look (PROMPT_TRANSITION_RESET, 0.1, false, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_RESET, 0.1, false, 64, 1.0);
                 expect (look.prompt_opacity == 1.0 && look.animation_opacity == 0.0 && look.prompt_offset == 0.0,
                         "reset: the prompt stays while its bullets go");
 
-                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.250, false, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.250, false, 64, 1.0);
                 expect (look.prompt_opacity == 0.0 && look.animation_opacity == 0.0 && look.prompt_offset < 0.0,
                         "out, 250 ms: prompt gone, raised, animation not yet back");
-                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.500, false, 64);
+                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.500, false, 64, 1.0);
                 expect (look.animation_opacity == 1.0 && look.prompt_offset == -64.0,
                         "out, 500 ms: animation back, prompt 64 px up");
+
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.0, true, 64, 0.4);
+                expect (look.animation_opacity == 0.4,
+                        "in, from a half faded-in animation: starts where it was");
+
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_IN, 0.0, false, 64, 0.0);
+                expect (look.animation_opacity == 0.0 && look.prompt_opacity == 0.0,
+                        "animation in, start: clear");
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_IN, 0.125, false, 64, 0.0);
+                expect (look.animation_opacity > 0.5 && look.animation_opacity < 1.0,
+                        "animation in, 125 ms: past half (fast out, slow in)");
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_IN, 0.250, false, 64, 0.0);
+                expect (look.animation_opacity == 1.0, "animation in, 250 ms: full");
+
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_OUT, 0.0, false, 64, 1.0);
+                expect (look.animation_opacity == 1.0 && look.prompt_opacity == 0.0,
+                        "animation out, start: full");
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_OUT, 0.250, false, 64, 1.0);
+                expect (look.animation_opacity == 0.0, "animation out, 250 ms: gone");
+                look = get_prompt_look (PROMPT_TRANSITION_ANIMATION_OUT, 0.0, false, 64, 0.6);
+                expect (look.animation_opacity == 0.6,
+                        "animation out, from a fade in at 60 %: starts there");
         }
 
         /* The prompt label fits the screen: 80 % wide, centred */

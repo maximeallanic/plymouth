@@ -103,12 +103,20 @@ typedef enum
 #define PROMPT_OUT_DURATION                 0.500
 #define PROMPT_OUT_FADE_FRACTION            0.5
 
+/* With AnimateProgress=true the animation (throbber, progress bar) fades in
+ * when the splash is shown and out when it becomes idle, before the display
+ * is handed over, on the prompt's 250 ms curve.
+ */
+#define ANIMATION_FADE_DURATION             0.250
+
 typedef enum
 {
         PROMPT_TRANSITION_NONE,
         PROMPT_TRANSITION_IN,
         PROMPT_TRANSITION_RESET,
-        PROMPT_TRANSITION_OUT
+        PROMPT_TRANSITION_OUT,
+        PROMPT_TRANSITION_ANIMATION_IN,
+        PROMPT_TRANSITION_ANIMATION_OUT
 } prompt_transition_t;
 
 typedef struct
@@ -142,6 +150,7 @@ typedef struct
         ply_rectangle_t           box_area, lock_area, watermark_area, dialog_area, secure_boot_area;
         ply_trigger_t            *end_trigger;
         ply_pixel_buffer_t       *background_buffer;
+        int                       animation_top;
         int                       animation_bottom;
         long                      prompt_bottom;
         ply_pixel_buffer_t       *transition_buffer;
@@ -220,6 +229,9 @@ struct _ply_boot_splash_plugin
         prompt_transition_t                 prompt_transition;
         double                              prompt_transition_start;
         double                              prompt_reset_duration;
+        double                              prompt_transition_animation_from;
+        uint32_t                            animate_progress : 1;
+        ply_trigger_t                      *animation_out_trigger;
 
         double                              show_animation_fraction;
         progress_function_t                 progress_function;
@@ -927,6 +939,7 @@ view_start_end_animation (view_t        *view,
         ply_animation_start (view->end_animation,
                              view->display,
                              trigger, x, y);
+        view->animation_top = y;
         view->animation_bottom = y + height;
 }
 
@@ -957,6 +970,7 @@ view_start_progress_animation (view_t *view)
 
         ply_pixel_display_draw_area (view->display, 0, 0,
                                      screen_width, screen_height);
+        view->animation_top = screen_height;
 
         if (plugin->mode_settings[plugin->mode].use_progress_bar) {
                 if (plugin->progress_bar_width != -1)
@@ -969,6 +983,7 @@ view_start_progress_animation (view_t *view)
                 ply_progress_bar_show (view->progress_bar, view->display,
                                        x, y, width, height);
                 ply_pixel_display_draw_area (view->display, x, y, width, height);
+                view->animation_top = MIN (view->animation_top, y);
                 view->animation_bottom = y + height;
         }
 
@@ -982,6 +997,7 @@ view_start_progress_animation (view_t *view)
                                     plugin->loop,
                                     view->display, x, y);
                 ply_pixel_display_draw_area (view->display, x, y, width, height);
+                view->animation_top = MIN (view->animation_top, y);
                 view->animation_bottom = y + height;
         }
 
@@ -1002,6 +1018,7 @@ view_start_progress_animation (view_t *view)
                                              view->display, x, y);
 
                 ply_pixel_display_draw_area (view->display, x, y, width, height);
+                view->animation_top = MIN (view->animation_top, y);
                 view->animation_bottom = y + height;
         }
 }
@@ -1456,6 +1473,8 @@ create_plugin (ply_key_file_t *key_file)
                                  ply_key_file_get_bool (key_file, "two-step", "AnimatePrompt");
         plugin->prompt_transition_offset =
                 ply_key_file_get_long (key_file, "two-step", "PromptTransitionOffset", 0);
+        plugin->animate_progress = ply_key_file_has_key (key_file, "two-step", "AnimateProgress") &&
+                                   ply_key_file_get_bool (key_file, "two-step", "AnimateProgress");
 
         load_mode_settings (plugin, key_file, "boot-up", PLY_BOOT_SPLASH_MODE_BOOT_UP);
         load_mode_settings (plugin, key_file, "shutdown", PLY_BOOT_SPLASH_MODE_SHUTDOWN);
@@ -1537,6 +1556,7 @@ free_views (ply_boot_splash_plugin_t *plugin)
 }
 
 static void end_prompt_transition (ply_boot_splash_plugin_t *plugin);
+static void finish_animation_out (ply_boot_splash_plugin_t *plugin);
 
 static void
 destroy_plugin (ply_boot_splash_plugin_t *plugin)
@@ -1550,6 +1570,9 @@ destroy_plugin (ply_boot_splash_plugin_t *plugin)
 
         if (plugin->loop != NULL) {
                 end_prompt_transition (plugin);
+                /* Quit during the fade out: nobody else will pull the idle trigger */
+                if (plugin->animation_out_trigger != NULL)
+                        finish_animation_out (plugin);
                 stop_animation (plugin);
 
                 ply_event_loop_stop_watching_for_exit (plugin->loop, (ply_event_loop_exit_handler_t)
@@ -1596,6 +1619,46 @@ destroy_plugin (ply_boot_splash_plugin_t *plugin)
 }
 
 static void
+hide_animations (ply_boot_splash_plugin_t *plugin)
+{
+        ply_list_node_t *node;
+        view_t *view;
+
+        node = ply_list_get_first_node (plugin->views);
+        while (node != NULL) {
+                view = ply_list_node_get_data (node);
+
+                ply_progress_bar_hide (view->progress_bar);
+
+                if (view->throbber != NULL)
+                        ply_throbber_stop (view->throbber, NULL);
+
+                if (view->progress_animation != NULL)
+                        ply_progress_animation_hide (view->progress_animation);
+
+                node = ply_list_get_next_node (plugin->views, node);
+        }
+}
+
+static void start_prompt_transition (ply_boot_splash_plugin_t *plugin,
+                                     prompt_transition_t       transition);
+static void start_prompt_transition_from (ply_boot_splash_plugin_t *plugin,
+                                          prompt_transition_t       transition,
+                                          double                    animation_from);
+
+/* The animation has faded out: hide it and let the splash become idle */
+static void
+finish_animation_out (ply_boot_splash_plugin_t *plugin)
+{
+        ply_trigger_t *trigger = plugin->animation_out_trigger;
+
+        plugin->animation_out_trigger = NULL;
+        hide_animations (plugin);
+        if (trigger != NULL)
+                ply_trigger_pull (trigger, NULL);
+}
+
+static void
 start_end_animation (ply_boot_splash_plugin_t *plugin,
                      ply_trigger_t            *trigger)
 {
@@ -1608,20 +1671,13 @@ start_end_animation (ply_boot_splash_plugin_t *plugin,
         }
 
         if (!plugin->mode_settings[plugin->mode].use_end_animation) {
-                node = ply_list_get_first_node (plugin->views);
-                while (node != NULL) {
-                        view = ply_list_node_get_data (node);
-
-                        ply_progress_bar_hide (view->progress_bar);
-
-                        if (view->throbber != NULL)
-                                ply_throbber_stop (view->throbber, NULL);
-
-                        if (view->progress_animation != NULL)
-                                ply_progress_animation_hide (view->progress_animation);
-
-                        node = ply_list_get_next_node (plugin->views, node);
+                if (plugin->animate_progress && !plugin->should_show_console_messages &&
+                    plugin->is_visible && plugin->state == PLY_BOOT_SPLASH_DISPLAY_NORMAL) {
+                        start_prompt_transition (plugin, PROMPT_TRANSITION_ANIMATION_OUT);
+                        plugin->animation_out_trigger = trigger;
+                        return;
                 }
+                hide_animations (plugin);
                 ply_trigger_pull (trigger, NULL);
                 return;
         }
@@ -1903,7 +1959,8 @@ static prompt_look_t
 get_prompt_look (prompt_transition_t transition,
                  double              elapsed,
                  bool                prompt_is_shown,
-                 long                offset)
+                 long                offset,
+                 double              animation_from)
 {
         prompt_look_t look = { prompt_is_shown ? 1.0 : 0.0, 0.0, prompt_is_shown ? 0.0 : 1.0 };
         double out_fade = PROMPT_OUT_DURATION * PROMPT_OUT_FADE_FRACTION;
@@ -1912,8 +1969,9 @@ get_prompt_look (prompt_transition_t transition,
         case PROMPT_TRANSITION_IN:
                 look.prompt_opacity = ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / PROMPT_IN_DURATION);
                 look.prompt_offset = offset * (1.0 - look.prompt_opacity);
-                look.animation_opacity = 1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN,
-                                                                 elapsed / (PROMPT_IN_DURATION * PROMPT_IN_ANIMATION_FADE_FRACTION));
+                look.animation_opacity = animation_from *
+                                         (1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN,
+                                                                  elapsed / (PROMPT_IN_DURATION * PROMPT_IN_ANIMATION_FADE_FRACTION)));
                 break;
         case PROMPT_TRANSITION_RESET:
                 look.prompt_opacity = 1.0;
@@ -1924,6 +1982,16 @@ get_prompt_look (prompt_transition_t transition,
                 look.prompt_opacity = 1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / out_fade);
                 look.prompt_offset = -offset * ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / PROMPT_OUT_DURATION);
                 look.animation_opacity = ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, (elapsed - out_fade) / out_fade);
+                break;
+        case PROMPT_TRANSITION_ANIMATION_IN:
+                look.prompt_opacity = 0.0;
+                look.animation_opacity = animation_from + (1.0 - animation_from) *
+                                         ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / ANIMATION_FADE_DURATION);
+                break;
+        case PROMPT_TRANSITION_ANIMATION_OUT:
+                look.prompt_opacity = 0.0;
+                look.animation_opacity = animation_from *
+                                         (1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / ANIMATION_FADE_DURATION));
                 break;
         case PROMPT_TRANSITION_NONE:
         default:
@@ -2014,7 +2082,8 @@ on_draw (view_t             *view,
                 look = get_prompt_look (plugin->prompt_transition,
                                         ply_get_timestamp () - plugin->prompt_transition_start,
                                         prompt_is_shown,
-                                        plugin->prompt_transition_offset);
+                                        plugin->prompt_transition_offset,
+                                        plugin->prompt_transition_animation_from);
                 draw_faded (view, pixel_buffer, x, y, width, height, draw_animation,
                             look.animation_opacity, 0);
                 draw_faded (view, pixel_buffer, x, y, width, height, draw_prompt,
@@ -2195,6 +2264,14 @@ show_splash_screen (ply_boot_splash_plugin_t *plugin,
                                        detach_from_event_loop,
                                        plugin);
 
+        /* The fade in starts before the animation is drawn: the displays are not
+         * paused yet on the first showing, so every draw is flushed at once and
+         * a first frame drawn outside the transition (opacity 1) would show the
+         * animation in full before the fade starts from 0.
+         */
+        if (plugin->animate_progress && !plugin->should_show_console_messages)
+                start_prompt_transition_from (plugin, PROMPT_TRANSITION_ANIMATION_IN, 0.0);
+
         ply_trace ("starting boot animations");
         start_progress_animation (plugin);
 
@@ -2310,6 +2387,9 @@ hide_splash_screen (ply_boot_splash_plugin_t *plugin,
         ply_trace ("hiding splash");
         if (plugin->loop != NULL) {
                 end_prompt_transition (plugin);
+                /* Quit during the fade out: nobody else will pull the idle trigger */
+                if (plugin->animation_out_trigger != NULL)
+                        finish_animation_out (plugin);
                 stop_animation (plugin);
 
                 ply_event_loop_stop_watching_for_exit (plugin->loop, (ply_event_loop_exit_handler_t)
@@ -2456,8 +2536,8 @@ prompt_is_animated (ply_boot_splash_plugin_t *plugin)
         return plugin->animate_prompt && !plugin->should_show_console_messages;
 }
 
-/* The rows a transition changes: the prompt at both ends of its offset and
- * the animation.
+/* The rows a transition changes: the animation, and the prompt at both ends
+ * of its offset when it moves.
  */
 static void
 redraw_prompt_transition (ply_boot_splash_plugin_t *plugin)
@@ -2470,16 +2550,14 @@ redraw_prompt_transition (ply_boot_splash_plugin_t *plugin)
                 view_t *view = ply_list_node_get_data (node);
                 long screen_width = ply_pixel_display_get_width (view->display);
                 long screen_height = ply_pixel_display_get_height (view->display);
-                long top = view->dialog_area.y - offset;
-                long bottom = view->prompt_bottom + offset;
+                long top = view->animation_top;
+                long bottom = view->animation_bottom;
 
-                if (view->throbber != NULL) {
-                        long throbber_height = ply_throbber_get_height (view->throbber);
-
-                        top = MIN (top, plugin->animation_vertical_alignment * screen_height - throbber_height / 2.0);
-                        bottom = MAX (bottom, plugin->animation_vertical_alignment * screen_height + throbber_height / 2.0 + 1);
+                if (plugin->prompt_transition != PROMPT_TRANSITION_ANIMATION_IN &&
+                    plugin->prompt_transition != PROMPT_TRANSITION_ANIMATION_OUT) {
+                        top = MIN (top, view->dialog_area.y - offset);
+                        bottom = MAX (bottom, view->prompt_bottom + offset);
                 }
-                bottom = MAX (bottom, view->animation_bottom);
                 top = MAX (top, 0);
                 bottom = MIN (bottom, screen_height);
                 if (top < bottom)
@@ -2541,6 +2619,16 @@ on_prompt_transition_frame (ply_boot_splash_plugin_t *plugin)
                         hide_prompt (plugin);
                 }
                 break;
+        case PROMPT_TRANSITION_ANIMATION_IN:
+                if (elapsed >= ANIMATION_FADE_DURATION)
+                        end_prompt_transition (plugin);
+                break;
+        case PROMPT_TRANSITION_ANIMATION_OUT:
+                if (elapsed >= ANIMATION_FADE_DURATION) {
+                        end_prompt_transition (plugin);
+                        finish_animation_out (plugin);
+                }
+                break;
         case PROMPT_TRANSITION_NONE:
         default:
                 return;
@@ -2566,12 +2654,43 @@ schedule_prompt_transition (ply_boot_splash_plugin_t *plugin)
         plugin->prompt_timeout_is_pending = true;
 }
 
+static double
+get_animation_opacity (ply_boot_splash_plugin_t *plugin)
+{
+        bool prompt_is_shown = plugin->state == PLY_BOOT_SPLASH_DISPLAY_QUESTION_ENTRY ||
+                               plugin->state == PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY;
+
+        return get_prompt_look (plugin->prompt_transition,
+                                ply_get_timestamp () - plugin->prompt_transition_start,
+                                prompt_is_shown,
+                                plugin->prompt_transition_offset,
+                                plugin->prompt_transition_animation_from).animation_opacity;
+}
+
 static void
-start_prompt_transition (ply_boot_splash_plugin_t *plugin,
-                         prompt_transition_t       transition)
+start_prompt_transition_from (ply_boot_splash_plugin_t *plugin,
+                              prompt_transition_t       transition,
+                              double                    animation_from)
 {
         ply_list_node_t *node;
 
+        switch (plugin->prompt_transition) {
+        case PROMPT_TRANSITION_ANIMATION_OUT:
+                end_prompt_transition (plugin);
+                finish_animation_out (plugin);
+                break;
+        case PROMPT_TRANSITION_RESET:
+        case PROMPT_TRANSITION_OUT:
+                if (transition == PROMPT_TRANSITION_ANIMATION_OUT) {
+                        end_prompt_transition (plugin);
+                        hide_prompt (plugin);
+                }
+                break;
+        default:
+                break;
+        }
+
+        plugin->prompt_transition_animation_from = CLAMP (animation_from, 0.0, 1.0);
         plugin->prompt_transition = transition;
         plugin->prompt_transition_start = ply_get_timestamp ();
 
@@ -2587,6 +2706,13 @@ start_prompt_transition (ply_boot_splash_plugin_t *plugin,
         }
 
         schedule_prompt_transition (plugin);
+}
+
+static void
+start_prompt_transition (ply_boot_splash_plugin_t *plugin,
+                         prompt_transition_t       transition)
+{
+        start_prompt_transition_from (plugin, transition, get_animation_opacity (plugin));
 }
 
 static void
