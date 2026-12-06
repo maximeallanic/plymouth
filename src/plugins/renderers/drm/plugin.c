@@ -126,6 +126,7 @@ typedef struct
         uint32_t                    connector_id;
         uint32_t                    connector_type;
         uint32_t                    controller_id;
+        uint32_t                    ignored_controller_id;
         uint32_t                    possible_controllers;
         int                         device_scale;
         int                         link_status;
@@ -1014,6 +1015,32 @@ destroy_backend (ply_renderer_backend_t *backend)
         free (backend);
 }
 
+/* Turns off the CRTCs that firmware lit for the outputs we ignore (plymouth.builtin-display-only): left alone they
+ * keep scanning out the firmware framebuffer, a stale logo or setup screen, for the whole boot. Needs the master,
+ * so it runs from activate (); a CRTC that a head of ours uses is never touched.
+ */
+static void
+blank_ignored_outputs (ply_renderer_backend_t *backend,
+                       ply_output_t           *outputs,
+                       int                     outputs_len)
+{
+        int i;
+
+        for (i = 0; i < outputs_len; i++) {
+                uint32_t crtc_id = outputs[i].ignored_controller_id;
+
+                if (!crtc_id || ply_hashtable_lookup (backend->heads_by_controller_id, (void *) (intptr_t) crtc_id))
+                        continue;
+
+                if (drmModeSetCrtc (backend->device_fd, crtc_id, 0, 0, 0, NULL, 0, NULL) < 0)
+                        ply_trace ("builtin-display-only: could not blank controller %u: %m", crtc_id);
+                else
+                        ply_trace ("builtin-display-only: blanked controller %u of connector %u",
+                                   crtc_id, outputs[i].connector_id);
+                outputs[i].ignored_controller_id = 0;
+        }
+}
+
 static void
 activate (ply_renderer_backend_t *backend)
 {
@@ -1024,6 +1051,7 @@ activate (ply_renderer_backend_t *backend)
         backend->is_active = true;
 
         drmSetMaster (backend->device_fd);
+        blank_ignored_outputs (backend, backend->outputs, backend->outputs_len);
         node = ply_list_get_first_node (backend->heads);
         while (node != NULL) {
                 head = (ply_renderer_head_t *) ply_list_node_get_data (node);
@@ -1541,13 +1569,14 @@ lid_is_closed (void)
 
 /* With plymouth.builtin-display-only on the kernel command line, show the
  * splash on the builtin panel alone while it is connected and its lid is
- * open; external outputs are left untouched. Without a usable builtin panel
+ * open; external outputs are blanked once the splash has the master. Without a usable builtin panel
  * every output is used, so a docked laptop with its lid closed still shows
  * the splash (and any password prompt) on its external monitors.
  */
 static void
-drop_external_outputs_if_builtin_only (ply_output_t *outputs,
-                                       int           outputs_len)
+drop_external_outputs_if_builtin_only (ply_renderer_backend_t *backend,
+                                       ply_output_t           *outputs,
+                                       int                     outputs_len)
 {
         bool has_builtin = false;
         int i;
@@ -1570,8 +1599,12 @@ drop_external_outputs_if_builtin_only (ply_output_t *outputs,
                 ply_trace ("builtin-display-only: ignoring external connector %u",
                            outputs[i].connector_id);
                 outputs[i].connected = false;
+                outputs[i].ignored_controller_id = outputs[i].controller_id;
                 outputs[i].controller_id = 0;
         }
+
+        if (backend->is_active)
+                blank_ignored_outputs (backend, outputs, outputs_len);
 }
 
 /* Update our outputs array to match the hardware state and
@@ -1610,7 +1643,7 @@ create_heads_for_active_connectors (ply_renderer_backend_t *backend,
                 }
         }
 
-        drop_external_outputs_if_builtin_only (outputs, outputs_len);
+        drop_external_outputs_if_builtin_only (backend, outputs, outputs_len);
 
         for (i = 0; i < outputs_len; i++) {
                 if (check_if_output_has_changed (backend, &outputs[i]))
