@@ -117,15 +117,45 @@ ply_entry_free (ply_entry_t *entry)
         free (entry);
 }
 
+/* How many bullets fit at full size: the row starts half a bullet in, keep at
+ * least as much room at its end.
+ */
+static int
+get_bullet_capacity (long text_field_width,
+                     long bullet_width)
+{
+        return MAX ((text_field_width - bullet_width) / bullet_width, 1);
+}
+
 static int
 get_max_number_of_visible_bullets (ply_entry_t *entry)
 {
-        long bullet_width, text_field_width;
+        return get_bullet_capacity (ply_image_get_width (entry->text_field_image),
+                                    ply_image_get_width (entry->bullet_image));
+}
 
-        bullet_width = ply_image_get_width (entry->bullet_image);
-        text_field_width = ply_image_get_width (entry->text_field_image);
+/* Bullets drawn at their size while they fit. Past that they shrink, spacing
+ * included, so the row keeps the length of a full field, the bullets stay
+ * apart and every key press still changes the row.
+ */
+static double
+get_bullet_scale (int count,
+                  int max_visible)
+{
+        if (count <= max_visible)
+                return 1.0;
 
-        return (int) (text_field_width / bullet_width) - ((text_field_width % bullet_width) < (bullet_width / 2) ? 1 : 0);
+        return (double) max_visible / count;
+}
+
+/* Distance from the field's left edge to the left edge of bullet index. */
+static double
+get_bullet_offset (int  index,
+                   int  count,
+                   int  max_visible,
+                   long bullet_width)
+{
+        return bullet_width / 2.0 + index * bullet_width * get_bullet_scale (count, max_visible);
 }
 
 bool
@@ -167,9 +197,11 @@ ply_entry_draw_area (ply_entry_t        *entry,
                      unsigned long       height)
 {
         ply_rectangle_t bullet_area;
-        ply_rectangle_t clip_area;
         ply_pixel_buffer_t *bullet_buffer, *text_field_buffer;
-        int i, number_of_visible_bullets;
+        ply_pixel_buffer_t *scaled_bullet_buffer = NULL;
+        double scale;
+        long bullet_x, bullet_y;
+        int i;
 
         if (entry->is_hidden)
                 return;
@@ -185,35 +217,26 @@ ply_entry_draw_area (ply_entry_t        *entry,
                 bullet_buffer = ply_image_get_buffer (entry->bullet_image);
                 ply_pixel_buffer_get_size (bullet_buffer, &bullet_area);
 
-                if (entry->number_of_bullets <= entry->max_number_of_visible_bullets) {
-                        number_of_visible_bullets = entry->number_of_bullets;
-                } else {
-                        number_of_visible_bullets = entry->max_number_of_visible_bullets;
-
-                        /* We've got more bullets than we can show in the available space, so
-                         * draw a little half bullet to indicate some bullets are offscreen
-                         */
-                        bullet_area.x = entry->area.x - bullet_area.width / 2.0;
-                        bullet_area.y = entry->area.y + entry->area.height / 2.0 - bullet_area.height / 2.0;
-                        clip_area = bullet_area;
-                        clip_area.x = entry->area.x;
-
-                        ply_pixel_buffer_fill_with_buffer_with_clip (pixel_buffer,
-                                                                     bullet_buffer,
-                                                                     bullet_area.x,
-                                                                     bullet_area.y,
-                                                                     &clip_area);
+                scale = get_bullet_scale (entry->number_of_bullets, entry->max_number_of_visible_bullets);
+                if (scale < 1.0) {
+                        bullet_buffer = ply_pixel_buffer_resize (bullet_buffer,
+                                                                 MAX (lround (bullet_area.width * scale), 1),
+                                                                 MAX (lround (bullet_area.height * scale), 1));
+                        scaled_bullet_buffer = bullet_buffer;
                 }
 
-                for (i = 0; i < number_of_visible_bullets; i++) {
-                        bullet_area.x = entry->area.x + i * bullet_area.width + bullet_area.width / 2.0;
-                        bullet_area.y = entry->area.y + entry->area.height / 2.0 - bullet_area.height / 2.0;
+                for (i = 0; i < entry->number_of_bullets; i++) {
+                        bullet_x = entry->area.x + lround (get_bullet_offset (i,
+                                                                              entry->number_of_bullets,
+                                                                              entry->max_number_of_visible_bullets,
+                                                                              bullet_area.width));
+                        bullet_y = entry->area.y + lround (entry->area.height / 2.0 -
+                                                           ply_pixel_buffer_get_height (bullet_buffer) / 2.0);
 
-                        ply_pixel_buffer_fill_with_buffer (pixel_buffer,
-                                                           bullet_buffer,
-                                                           bullet_area.x,
-                                                           bullet_area.y);
+                        ply_pixel_buffer_fill_with_buffer (pixel_buffer, bullet_buffer, bullet_x, bullet_y);
                 }
+
+                ply_pixel_buffer_free (scaled_bullet_buffer);
         } else {
                 ply_label_set_text (entry->label, entry->text);
                 ply_label_show (entry->label,

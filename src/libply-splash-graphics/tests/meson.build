@@ -15,3 +15,11 @@ ply_progress_bar_rounded_test = executable('ply-progress-bar-rounded-test',
 )
 
 test('ply-progress-bar-rounded', ply_progress_bar_rounded_test)
+
+ply_entry_bullets_test = executable('ply-entry-bullets-test',
+  'ply-entry-bullets-test.c',
+  dependencies: libply_splash_graphics_deps + [libply_splash_graphics_dep],
+  include_directories: config_h_inc,
+)
+
+test('ply-entry-bullets', ply_entry_bullets_test)
