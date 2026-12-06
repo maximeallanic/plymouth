@@ -28,7 +28,6 @@
 #include <stdint.h>
 #include <string.h>
 #include <limits.h>
-#include <wchar.h>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -283,19 +282,17 @@ load_glyph (ply_label_plugin_control_t *label,
             FT_Face                     face)
 {
         FT_Error error;
-        size_t character_size;
-        wchar_t character;
+        uint32_t character;
         FT_Int32 load_flags = FT_LOAD_TARGET_LIGHT;
 
         if (face == NULL)
                 return NULL;
 
-        character_size = mbrtowc (&character, input_text, PLY_UTF8_CHARACTER_SIZE_MAX, NULL);
-
-        if (character_size <= 0) {
-                character = (wchar_t) *input_text;
-                character_size = 1;
-        }
+        /* Labels are UTF-8. Decoded here rather than with mbrtowc (), which
+         * follows the process locale: in the initrd that is the C locale, and
+         * every non-ASCII character would come out as a missing glyph.
+         */
+        character = ply_utf8_character_get_code_point (input_text);
 
         if (action == PLY_LOAD_GLYPH_ACTION_RENDER)
                 load_flags |= FT_LOAD_RENDER;

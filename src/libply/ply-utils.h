@@ -139,6 +139,7 @@ bool ply_detach_daemon (ply_daemon_handle_t *handle,
 ply_utf8_character_byte_type_t ply_utf8_character_get_byte_type (const char byte);
 ssize_t ply_utf8_character_get_size_from_byte_type (ply_utf8_character_byte_type_t byte_type);
 ssize_t ply_utf8_character_get_size (const char *bytes);
+uint32_t ply_utf8_character_get_code_point (const char *bytes);
 
 void ply_utf8_string_remove_last_character (char  **string,
                                             size_t *n);

@@ -820,6 +820,41 @@ ply_utf8_character_get_size (const char *bytes)
         return size;
 }
 
+/* The Unicode code point of the UTF-8 character starting at bytes, whatever
+ * the process locale (in the initrd plymouthd runs in the C locale, where
+ * mbrtowc () rejects every non-ASCII byte). Truncated, overlong or otherwise
+ * malformed sequences, surrogates and values past U+10FFFF give U+FFFD.
+ */
+uint32_t
+ply_utf8_character_get_code_point (const char *bytes)
+{
+        static const uint32_t lowest[] = { 0, 0, 0x80, 0x800, 0x10000 };
+        const unsigned char *b = (const unsigned char *) bytes;
+        ssize_t size, i;
+        uint32_t code_point;
+
+        size = ply_utf8_character_get_size (bytes);
+
+        if (size <= 0)
+                return 0xFFFD;
+
+        if (size == 1)
+                return b[0];
+
+        code_point = b[0] & (0x7F >> size);
+        for (i = 1; i < size; i++) {
+                if (ply_utf8_character_get_byte_type (bytes[i]) != PLY_UTF8_CHARACTER_BYTE_TYPE_CONTINUATION)
+                        return 0xFFFD;
+                code_point = (code_point << 6) | (b[i] & 0x3F);
+        }
+
+        if (code_point < lowest[size] || code_point > 0x10FFFF ||
+            (code_point >= 0xD800 && code_point <= 0xDFFF))
+                return 0xFFFD;
+
+        return code_point;
+}
+
 void
 ply_utf8_string_remove_last_character (char  **string,
                                        size_t *size)
