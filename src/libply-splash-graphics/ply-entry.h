@@ -60,6 +60,13 @@ int ply_entry_get_bullet_count (ply_entry_t *entry);
 void ply_entry_add_bullet (ply_entry_t *entry);
 void ply_entry_remove_bullet (ply_entry_t *entry);
 void ply_entry_remove_all_bullets (ply_entry_t *entry);
+/* Animated entries grow new bullets and shrink removed ones (off by default) */
+void ply_entry_set_animated (ply_entry_t *entry,
+                             bool         is_animated);
+/* Remove every bullet, from both ends towards the middle when animated;
+ * returns how long that takes, in seconds.
+ */
+double ply_entry_animate_reset (ply_entry_t *entry);
 void ply_entry_set_text (ply_entry_t *entry,
                          const char  *text);
 void ply_entry_set_text_color (ply_entry_t *entry,

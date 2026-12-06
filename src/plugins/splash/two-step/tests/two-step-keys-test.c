@@ -1,5 +1,6 @@
 /* two-step-keys-test.c - tests the ThrobberDuration, ProgressBarRoundedEnds
- * and ShowPromptText keys of the two-step plugin
+ * ShowPromptText, AnimatePrompt and PromptTransitionOffset keys of the
+ * two-step plugin, and the look of the prompt transitions
  *
  * Copyright (C) 2026 Maxime Allanic <7780671+maximeallanic@users.noreply.github.com>
  *
@@ -12,7 +13,9 @@
 
 #include <stdio.h>
 
-/* create_plugin (), prompt_text_is_shown () and prompt_label_text () are static */
+/* create_plugin (), prompt_text_is_shown (), prompt_label_text () and
+ * get_prompt_look () are static
+ */
 #include "plugin.c"
 
 static int failures;
@@ -117,6 +120,48 @@ main (void)
         expect (prompt_text_is_shown_in (plugin, PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY),
                 "ShowPromptText=true shows the password prompt text");
         destroy_plugin (plugin);
+
+        plugin = create_plugin_from ("");
+        expect (!plugin->animate_prompt, "prompts are not animated by default");
+        expect (plugin->prompt_transition_offset == 0, "no transition offset by default");
+        destroy_plugin (plugin);
+
+        plugin = create_plugin_from ("AnimatePrompt=true\nPromptTransitionOffset=64\n");
+        expect (plugin->animate_prompt, "AnimatePrompt=true is read");
+        expect (plugin->prompt_transition_offset == 64, "PromptTransitionOffset=64 is read");
+        destroy_plugin (plugin);
+
+        {
+                prompt_look_t look;
+
+                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, true, 64);
+                expect (look.prompt_opacity == 1.0 && look.animation_opacity == 0.0 && look.prompt_offset == 0.0,
+                        "no transition: the prompt alone");
+                look = get_prompt_look (PROMPT_TRANSITION_NONE, 0.0, false, 64);
+                expect (look.prompt_opacity == 0.0 && look.animation_opacity == 1.0,
+                        "no transition: the animation alone");
+
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.0, true, 64);
+                expect (look.prompt_opacity == 0.0 && look.prompt_offset == 64.0 && look.animation_opacity == 1.0,
+                        "in, start: prompt clear, 64 px low, animation full");
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.075, true, 64);
+                expect (look.animation_opacity == 0.0 && look.prompt_opacity > 0.0 && look.prompt_opacity < 1.0,
+                        "in, 75 ms: animation gone, prompt fading in");
+                look = get_prompt_look (PROMPT_TRANSITION_IN, 0.250, true, 64);
+                expect (look.prompt_opacity == 1.0 && look.prompt_offset == 0.0,
+                        "in, 250 ms: prompt in place");
+
+                look = get_prompt_look (PROMPT_TRANSITION_RESET, 0.1, false, 64);
+                expect (look.prompt_opacity == 1.0 && look.animation_opacity == 0.0 && look.prompt_offset == 0.0,
+                        "reset: the prompt stays while its bullets go");
+
+                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.250, false, 64);
+                expect (look.prompt_opacity == 0.0 && look.animation_opacity == 0.0 && look.prompt_offset < 0.0,
+                        "out, 250 ms: prompt gone, raised, animation not yet back");
+                look = get_prompt_look (PROMPT_TRANSITION_OUT, 0.500, false, 64);
+                expect (look.animation_opacity == 1.0 && look.prompt_offset == -64.0,
+                        "out, 500 ms: animation back, prompt 64 px up");
+        }
 
         /* The prompt label fits the screen: 80 % wide, centred */
         expect (prompt_label_width (2256) == 1804, "prompt label is 80 % of a 2256 px screen");

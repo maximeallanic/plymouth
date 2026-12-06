@@ -42,6 +42,7 @@
 #include "ply-boot-splash-plugin.h"
 #include "ply-buffer.h"
 #include "ply-capslock-icon.h"
+#include "ply-easing.h"
 #include "ply-entry.h"
 #include "ply-event-loop.h"
 #include "ply-label.h"
@@ -88,6 +89,35 @@ typedef enum
         PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY
 } ply_boot_splash_display_type_t;
 
+/* AnimatePrompt=true: the prompt and the animation cross-fade, as Android's
+ * SystemUI moves to and from its bouncer (compose scene transitions
+ * ToBouncerTransition, FromBouncerTransition): in 250 ms the prompt fades in
+ * while rising by PromptTransitionOffset, the animation fading out over the
+ * first 30 %; once answered, the bullets go (ply_entry_animate_reset ()), then
+ * in 500 ms the prompt fades out over the first half while rising by the
+ * offset, and the animation fades back in over the second half.
+ */
+#define PROMPT_TRANSITION_FRAMES_PER_SECOND 60
+#define PROMPT_IN_DURATION                  0.250
+#define PROMPT_IN_ANIMATION_FADE_FRACTION   0.3
+#define PROMPT_OUT_DURATION                 0.500
+#define PROMPT_OUT_FADE_FRACTION            0.5
+
+typedef enum
+{
+        PROMPT_TRANSITION_NONE,
+        PROMPT_TRANSITION_IN,
+        PROMPT_TRANSITION_RESET,
+        PROMPT_TRANSITION_OUT
+} prompt_transition_t;
+
+typedef struct
+{
+        double prompt_opacity;
+        double prompt_offset;    /* added to the prompt's y */
+        double animation_opacity;
+} prompt_look_t;
+
 typedef enum
 {
         PROGRESS_FUNCTION_TYPE_WWOODS,
@@ -113,6 +143,8 @@ typedef struct
         ply_trigger_t            *end_trigger;
         ply_pixel_buffer_t       *background_buffer;
         int                       animation_bottom;
+        long                      prompt_bottom;
+        ply_pixel_buffer_t       *transition_buffer;
 
         ply_console_viewer_t     *console_viewer;
 } view_t;
@@ -182,6 +214,12 @@ struct _ply_boot_splash_plugin
         uint32_t                            progress_bar_has_rounded_ends : 1;
         uint32_t                            show_prompt_text : 1;
         double                              throbber_duration;
+        uint32_t                            animate_prompt : 1;
+        uint32_t                            prompt_timeout_is_pending : 1;
+        long                                prompt_transition_offset;
+        prompt_transition_t                 prompt_transition;
+        double                              prompt_transition_start;
+        double                              prompt_reset_duration;
 
         double                              show_animation_fraction;
         progress_function_t                 progress_function;
@@ -239,6 +277,7 @@ view_new (ply_boot_splash_plugin_t *plugin,
         view->display = display;
 
         view->entry = ply_entry_new (plugin->animation_dir);
+        ply_entry_set_animated (view->entry, plugin->animate_prompt);
         view->keymap_icon = ply_keymap_icon_new (display, plugin->animation_dir);
         view->capslock_icon = ply_capslock_icon_new (plugin->animation_dir);
         view->progress_animation = ply_progress_animation_new (plugin->animation_dir,
@@ -303,6 +342,7 @@ view_free (view_t *view)
 
         if (view->background_buffer != NULL)
                 ply_pixel_buffer_free (view->background_buffer);
+        ply_pixel_buffer_free (view->transition_buffer);
 
         free (view);
 }
@@ -1153,7 +1193,9 @@ view_show_prompt (view_t     *view,
                 y = dialog_bottom + keyboard_indicator_height / 2 +
                     (keyboard_indicator_height - ply_capslock_icon_get_height (view->capslock_icon)) / 2.0;
                 ply_capslock_icon_show (view->capslock_icon, plugin->loop, view->display, x, y);
+                view->prompt_bottom = dialog_bottom + keyboard_indicator_height * 3 / 2;
         }
+        view->prompt_bottom = MAX (view->prompt_bottom, dialog_bottom);
 }
 
 static void
@@ -1410,6 +1452,11 @@ create_plugin (ply_key_file_t *key_file)
         else
                 plugin->show_prompt_text = true;
 
+        plugin->animate_prompt = ply_key_file_has_key (key_file, "two-step", "AnimatePrompt") &&
+                                 ply_key_file_get_bool (key_file, "two-step", "AnimatePrompt");
+        plugin->prompt_transition_offset =
+                ply_key_file_get_long (key_file, "two-step", "PromptTransitionOffset", 0);
+
         load_mode_settings (plugin, key_file, "boot-up", PLY_BOOT_SPLASH_MODE_BOOT_UP);
         load_mode_settings (plugin, key_file, "shutdown", PLY_BOOT_SPLASH_MODE_SHUTDOWN);
         load_mode_settings (plugin, key_file, "reboot", PLY_BOOT_SPLASH_MODE_REBOOT);
@@ -1489,6 +1536,8 @@ free_views (ply_boot_splash_plugin_t *plugin)
         plugin->views = NULL;
 }
 
+static void end_prompt_transition (ply_boot_splash_plugin_t *plugin);
+
 static void
 destroy_plugin (ply_boot_splash_plugin_t *plugin)
 {
@@ -1500,6 +1549,7 @@ destroy_plugin (ply_boot_splash_plugin_t *plugin)
         ply_trace ("destroying plugin");
 
         if (plugin->loop != NULL) {
+                end_prompt_transition (plugin);
                 stop_animation (plugin);
 
                 ply_event_loop_stop_watching_for_exit (plugin->loop, (ply_event_loop_exit_handler_t)
@@ -1740,6 +1790,208 @@ draw_background (view_t             *view,
 }
 
 static void
+draw_prompt (view_t             *view,
+             ply_pixel_buffer_t *pixel_buffer,
+             int                 x,
+             int                 y,
+             int                 width,
+             int                 height)
+{
+        ply_boot_splash_plugin_t *plugin = view->plugin;
+        uint32_t *box_data, *lock_data;
+
+        if (plugin->box_image) {
+                box_data = ply_image_get_data (plugin->box_image);
+                ply_pixel_buffer_fill_with_argb32_data (pixel_buffer,
+                                                        &view->box_area,
+                                                        box_data);
+        }
+
+        ply_entry_draw_area (view->entry,
+                             pixel_buffer,
+                             x, y, width, height);
+        ply_keymap_icon_draw_area (view->keymap_icon,
+                                   pixel_buffer,
+                                   x, y, width, height);
+        ply_capslock_icon_draw_area (view->capslock_icon,
+                                     pixel_buffer,
+                                     x, y, width, height);
+        ply_label_draw_area (view->label,
+                             pixel_buffer,
+                             x, y, width, height);
+
+        lock_data = ply_image_get_data (plugin->lock_image);
+        ply_pixel_buffer_fill_with_argb32_data (pixel_buffer,
+                                                &view->lock_area,
+                                                lock_data);
+}
+
+static void
+draw_animation (view_t             *view,
+                ply_pixel_buffer_t *pixel_buffer,
+                int                 x,
+                int                 y,
+                int                 width,
+                int                 height)
+{
+        ply_boot_splash_plugin_t *plugin = view->plugin;
+        ply_rectangle_t screen_area;
+        ply_rectangle_t image_area;
+
+        ply_pixel_buffer_get_size (pixel_buffer, &screen_area);
+
+        if (plugin->mode_settings[plugin->mode].use_progress_bar)
+                ply_progress_bar_draw_area (view->progress_bar, pixel_buffer,
+                                            x, y, width, height);
+
+        if (plugin->mode_settings[plugin->mode].use_animation &&
+            view->throbber != NULL)
+                ply_throbber_draw_area (view->throbber, pixel_buffer,
+                                        x, y, width, height);
+
+        if (plugin->mode_settings[plugin->mode].use_animation &&
+            view->progress_animation != NULL)
+                ply_progress_animation_draw_area (view->progress_animation,
+                                                  pixel_buffer,
+                                                  x, y, width, height);
+
+        if (plugin->mode_settings[plugin->mode].use_animation &&
+            view->end_animation != NULL)
+                ply_animation_draw_area (view->end_animation,
+                                         pixel_buffer,
+                                         x, y, width, height);
+
+        if (plugin->corner_image != NULL) {
+                image_area.width = ply_image_get_width (plugin->corner_image);
+                image_area.height = ply_image_get_height (plugin->corner_image);
+                image_area.x = screen_area.width - image_area.width - 20;
+                image_area.y = screen_area.height - image_area.height - 20;
+
+                ply_pixel_buffer_fill_with_argb32_data (pixel_buffer, &image_area, ply_image_get_data (plugin->corner_image));
+        }
+
+        if (plugin->header_image != NULL) {
+                long sprite_height;
+
+
+                if (view->progress_animation != NULL)
+                        sprite_height = ply_progress_animation_get_height (view->progress_animation);
+                else
+                        sprite_height = 0;
+
+                if (view->throbber != NULL)
+                        sprite_height = MAX (ply_throbber_get_height (view->throbber),
+                                             sprite_height);
+
+                image_area.width = ply_image_get_width (plugin->header_image);
+                image_area.height = ply_image_get_height (plugin->header_image);
+                image_area.x = screen_area.width / 2.0 - image_area.width / 2.0;
+                image_area.y = plugin->animation_vertical_alignment * screen_area.height - sprite_height / 2.0 - image_area.height;
+
+                ply_pixel_buffer_fill_with_argb32_data (pixel_buffer, &image_area, ply_image_get_data (plugin->header_image));
+        }
+        ply_label_draw_area (view->title_label,
+                             pixel_buffer,
+                             x, y, width, height);
+        ply_label_draw_area (view->subtitle_label,
+                             pixel_buffer,
+                             x, y, width, height);
+}
+
+/* How the prompt and the animation look elapsed seconds into a transition. */
+static prompt_look_t
+get_prompt_look (prompt_transition_t transition,
+                 double              elapsed,
+                 bool                prompt_is_shown,
+                 long                offset)
+{
+        prompt_look_t look = { prompt_is_shown ? 1.0 : 0.0, 0.0, prompt_is_shown ? 0.0 : 1.0 };
+        double out_fade = PROMPT_OUT_DURATION * PROMPT_OUT_FADE_FRACTION;
+
+        switch (transition) {
+        case PROMPT_TRANSITION_IN:
+                look.prompt_opacity = ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / PROMPT_IN_DURATION);
+                look.prompt_offset = offset * (1.0 - look.prompt_opacity);
+                look.animation_opacity = 1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN,
+                                                                 elapsed / (PROMPT_IN_DURATION * PROMPT_IN_ANIMATION_FADE_FRACTION));
+                break;
+        case PROMPT_TRANSITION_RESET:
+                look.prompt_opacity = 1.0;
+                look.prompt_offset = 0.0;
+                look.animation_opacity = 0.0;
+                break;
+        case PROMPT_TRANSITION_OUT:
+                look.prompt_opacity = 1.0 - ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / out_fade);
+                look.prompt_offset = -offset * ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, elapsed / PROMPT_OUT_DURATION);
+                look.animation_opacity = ply_easing_apply (PLY_EASING_FAST_OUT_SLOW_IN, (elapsed - out_fade) / out_fade);
+                break;
+        case PROMPT_TRANSITION_NONE:
+        default:
+                break;
+        }
+
+        return look;
+}
+
+static void
+clear_buffer_area (ply_pixel_buffer_t *buffer,
+                   long                x,
+                   long                y,
+                   unsigned long       width,
+                   unsigned long       height)
+{
+        int scale = ply_pixel_buffer_get_device_scale (buffer);
+        long buffer_width = ply_pixel_buffer_get_width (buffer) * scale;
+        long buffer_height = ply_pixel_buffer_get_height (buffer) * scale;
+        long left = MAX (x * scale, 0), right = MIN ((long) (x + width) * scale, buffer_width);
+        long top = MAX (y * scale, 0), bottom = MIN ((long) (y + height) * scale, buffer_height);
+        uint32_t *data = ply_pixel_buffer_get_argb32_data (buffer);
+        long row;
+
+        if (left >= right)
+                return;
+
+        for (row = top; row < bottom; row++)
+                memset (data + row * buffer_width + left, 0, (right - left) * sizeof(uint32_t));
+}
+
+/* Draw with draw_function at opacity, offset pixels lower: through a
+ * transparent buffer the size of the screen, cleared only where it is read.
+ */
+static void
+draw_faded (view_t             *view,
+            ply_pixel_buffer_t *pixel_buffer,
+            int                 x,
+            int                 y,
+            int                 width,
+            int                 height,
+            void (*draw_function)(view_t *, ply_pixel_buffer_t *, int, int, int, int),
+            double              opacity,
+            long                offset)
+{
+        int scale;
+
+        if (opacity <= 0.0)
+                return;
+
+        if (opacity >= 1.0 && offset == 0) {
+                draw_function (view, pixel_buffer, x, y, width, height);
+                return;
+        }
+
+        if (view->transition_buffer == NULL) {
+                scale = ply_pixel_buffer_get_device_scale (pixel_buffer);
+                view->transition_buffer = ply_pixel_buffer_new (ply_pixel_buffer_get_width (pixel_buffer) * scale,
+                                                                ply_pixel_buffer_get_height (pixel_buffer) * scale);
+                ply_pixel_buffer_set_device_scale (view->transition_buffer, scale);
+        }
+
+        clear_buffer_area (view->transition_buffer, x, y - offset, width, height);
+        draw_function (view, view->transition_buffer, x, y - offset, width, height);
+        ply_pixel_buffer_fill_with_buffer_at_opacity (pixel_buffer, view->transition_buffer, 0, offset, opacity);
+}
+
+static void
 on_draw (view_t             *view,
          ply_pixel_buffer_t *pixel_buffer,
          int                 x,
@@ -1748,102 +2000,27 @@ on_draw (view_t             *view,
          int                 height)
 {
         ply_boot_splash_plugin_t *plugin;
-        ply_rectangle_t screen_area;
-        ply_rectangle_t image_area;
+        bool prompt_is_shown;
+        prompt_look_t look;
 
         plugin = view->plugin;
 
         draw_background (view, pixel_buffer, x, y, width, height);
 
-        ply_pixel_buffer_get_size (pixel_buffer, &screen_area);
+        prompt_is_shown = plugin->state == PLY_BOOT_SPLASH_DISPLAY_QUESTION_ENTRY ||
+                          plugin->state == PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY;
 
-        if ((plugin->state == PLY_BOOT_SPLASH_DISPLAY_QUESTION_ENTRY ||
-             plugin->state == PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY) &&
-            !plugin->should_show_console_messages) {
-                uint32_t *box_data, *lock_data;
-
-                if (plugin->box_image) {
-                        box_data = ply_image_get_data (plugin->box_image);
-                        ply_pixel_buffer_fill_with_argb32_data (pixel_buffer,
-                                                                &view->box_area,
-                                                                box_data);
-                }
-
-                ply_entry_draw_area (view->entry,
-                                     pixel_buffer,
-                                     x, y, width, height);
-                ply_keymap_icon_draw_area (view->keymap_icon,
-                                           pixel_buffer,
-                                           x, y, width, height);
-                ply_capslock_icon_draw_area (view->capslock_icon,
-                                             pixel_buffer,
-                                             x, y, width, height);
-                ply_label_draw_area (view->label,
-                                     pixel_buffer,
-                                     x, y, width, height);
-
-                lock_data = ply_image_get_data (plugin->lock_image);
-                ply_pixel_buffer_fill_with_argb32_data (pixel_buffer,
-                                                        &view->lock_area,
-                                                        lock_data);
-        } else if (!plugin->should_show_console_messages) {
-                if (plugin->mode_settings[plugin->mode].use_progress_bar)
-                        ply_progress_bar_draw_area (view->progress_bar, pixel_buffer,
-                                                    x, y, width, height);
-
-                if (plugin->mode_settings[plugin->mode].use_animation &&
-                    view->throbber != NULL)
-                        ply_throbber_draw_area (view->throbber, pixel_buffer,
-                                                x, y, width, height);
-
-                if (plugin->mode_settings[plugin->mode].use_animation &&
-                    view->progress_animation != NULL)
-                        ply_progress_animation_draw_area (view->progress_animation,
-                                                          pixel_buffer,
-                                                          x, y, width, height);
-
-                if (plugin->mode_settings[plugin->mode].use_animation &&
-                    view->end_animation != NULL)
-                        ply_animation_draw_area (view->end_animation,
-                                                 pixel_buffer,
-                                                 x, y, width, height);
-
-                if (plugin->corner_image != NULL) {
-                        image_area.width = ply_image_get_width (plugin->corner_image);
-                        image_area.height = ply_image_get_height (plugin->corner_image);
-                        image_area.x = screen_area.width - image_area.width - 20;
-                        image_area.y = screen_area.height - image_area.height - 20;
-
-                        ply_pixel_buffer_fill_with_argb32_data (pixel_buffer, &image_area, ply_image_get_data (plugin->corner_image));
-                }
-
-                if (plugin->header_image != NULL) {
-                        long sprite_height;
-
-
-                        if (view->progress_animation != NULL)
-                                sprite_height = ply_progress_animation_get_height (view->progress_animation);
-                        else
-                                sprite_height = 0;
-
-                        if (view->throbber != NULL)
-                                sprite_height = MAX (ply_throbber_get_height (view->throbber),
-                                                     sprite_height);
-
-                        image_area.width = ply_image_get_width (plugin->header_image);
-                        image_area.height = ply_image_get_height (plugin->header_image);
-                        image_area.x = screen_area.width / 2.0 - image_area.width / 2.0;
-                        image_area.y = plugin->animation_vertical_alignment * screen_area.height - sprite_height / 2.0 - image_area.height;
-
-                        ply_pixel_buffer_fill_with_argb32_data (pixel_buffer, &image_area, ply_image_get_data (plugin->header_image));
-                }
-                ply_label_draw_area (view->title_label,
-                                     pixel_buffer,
-                                     x, y, width, height);
-                ply_label_draw_area (view->subtitle_label,
-                                     pixel_buffer,
-                                     x, y, width, height);
+        if (!plugin->should_show_console_messages) {
+                look = get_prompt_look (plugin->prompt_transition,
+                                        ply_get_timestamp () - plugin->prompt_transition_start,
+                                        prompt_is_shown,
+                                        plugin->prompt_transition_offset);
+                draw_faded (view, pixel_buffer, x, y, width, height, draw_animation,
+                            look.animation_opacity, 0);
+                draw_faded (view, pixel_buffer, x, y, width, height, draw_prompt,
+                            look.prompt_opacity, lround (look.prompt_offset));
         }
+
         if (!plugin->should_show_console_messages)
                 ply_label_draw_area (view->message_label,
                                      pixel_buffer,
@@ -2132,6 +2309,7 @@ hide_splash_screen (ply_boot_splash_plugin_t *plugin,
 
         ply_trace ("hiding splash");
         if (plugin->loop != NULL) {
+                end_prompt_transition (plugin);
                 stop_animation (plugin);
 
                 ply_event_loop_stop_watching_for_exit (plugin->loop, (ply_event_loop_exit_handler_t)
@@ -2272,12 +2450,155 @@ system_update (ply_boot_splash_plugin_t *plugin,
         update_progress_animation (plugin, progress / 100.0);
 }
 
+static bool
+prompt_is_animated (ply_boot_splash_plugin_t *plugin)
+{
+        return plugin->animate_prompt && !plugin->should_show_console_messages;
+}
+
+/* The rows a transition changes: the prompt at both ends of its offset and
+ * the animation.
+ */
+static void
+redraw_prompt_transition (ply_boot_splash_plugin_t *plugin)
+{
+        ply_list_node_t *node;
+        long offset = labs (plugin->prompt_transition_offset);
+
+        for (node = ply_list_get_first_node (plugin->views); node != NULL;
+             node = ply_list_get_next_node (plugin->views, node)) {
+                view_t *view = ply_list_node_get_data (node);
+                long screen_width = ply_pixel_display_get_width (view->display);
+                long screen_height = ply_pixel_display_get_height (view->display);
+                long top = view->dialog_area.y - offset;
+                long bottom = view->prompt_bottom + offset;
+
+                if (view->throbber != NULL) {
+                        long throbber_height = ply_throbber_get_height (view->throbber);
+
+                        top = MIN (top, plugin->animation_vertical_alignment * screen_height - throbber_height / 2.0);
+                        bottom = MAX (bottom, plugin->animation_vertical_alignment * screen_height + throbber_height / 2.0 + 1);
+                }
+                bottom = MAX (bottom, view->animation_bottom);
+                top = MAX (top, 0);
+                bottom = MIN (bottom, screen_height);
+                if (top < bottom)
+                        ply_pixel_display_draw_area (view->display, 0, top, screen_width, bottom - top);
+        }
+}
+
+static void schedule_prompt_transition (ply_boot_splash_plugin_t *plugin);
+static void on_prompt_transition_frame (ply_boot_splash_plugin_t *plugin);
+
+static void
+end_prompt_transition (ply_boot_splash_plugin_t *plugin)
+{
+        ply_list_node_t *node;
+
+        if (plugin->prompt_timeout_is_pending)
+                ply_event_loop_stop_watching_for_timeout (plugin->loop,
+                                                          (ply_event_loop_timeout_handler_t)
+                                                          on_prompt_transition_frame,
+                                                          plugin);
+        plugin->prompt_timeout_is_pending = false;
+        plugin->prompt_transition = PROMPT_TRANSITION_NONE;
+
+        for (node = ply_list_get_first_node (plugin->views); node != NULL;
+             node = ply_list_get_next_node (plugin->views, node)) {
+                view_t *view = ply_list_node_get_data (node);
+
+                ply_pixel_buffer_free (view->transition_buffer);
+                view->transition_buffer = NULL;
+        }
+}
+
+/* One frame of the transition; the work deferred by display_password () and
+ * display_normal () is done when its part ends.
+ */
+static void
+on_prompt_transition_frame (ply_boot_splash_plugin_t *plugin)
+{
+        double elapsed = ply_get_timestamp () - plugin->prompt_transition_start;
+
+        plugin->prompt_timeout_is_pending = false;
+
+        switch (plugin->prompt_transition) {
+        case PROMPT_TRANSITION_IN:
+                if (elapsed >= PROMPT_IN_DURATION) {
+                        end_prompt_transition (plugin);
+                        stop_animation (plugin);
+                }
+                break;
+        case PROMPT_TRANSITION_RESET:
+                if (elapsed >= plugin->prompt_reset_duration) {
+                        plugin->prompt_transition = PROMPT_TRANSITION_OUT;
+                        plugin->prompt_transition_start = ply_get_timestamp ();
+                }
+                break;
+        case PROMPT_TRANSITION_OUT:
+                if (elapsed >= PROMPT_OUT_DURATION) {
+                        end_prompt_transition (plugin);
+                        hide_prompt (plugin);
+                }
+                break;
+        case PROMPT_TRANSITION_NONE:
+        default:
+                return;
+        }
+
+        redraw_prompt_transition (plugin);
+
+        if (plugin->prompt_transition != PROMPT_TRANSITION_NONE)
+                schedule_prompt_transition (plugin);
+}
+
+static void
+schedule_prompt_transition (ply_boot_splash_plugin_t *plugin)
+{
+        if (plugin->prompt_timeout_is_pending)
+                return;
+
+        ply_event_loop_watch_for_timeout (plugin->loop,
+                                          1.0 / PROMPT_TRANSITION_FRAMES_PER_SECOND,
+                                          (ply_event_loop_timeout_handler_t)
+                                          on_prompt_transition_frame,
+                                          plugin);
+        plugin->prompt_timeout_is_pending = true;
+}
+
+static void
+start_prompt_transition (ply_boot_splash_plugin_t *plugin,
+                         prompt_transition_t       transition)
+{
+        ply_list_node_t *node;
+
+        plugin->prompt_transition = transition;
+        plugin->prompt_transition_start = ply_get_timestamp ();
+
+        if (transition == PROMPT_TRANSITION_RESET) {
+                plugin->prompt_reset_duration = 0.0;
+                for (node = ply_list_get_first_node (plugin->views); node != NULL;
+                     node = ply_list_get_next_node (plugin->views, node)) {
+                        view_t *view = ply_list_node_get_data (node);
+
+                        plugin->prompt_reset_duration = MAX (plugin->prompt_reset_duration,
+                                                             ply_entry_animate_reset (view->entry));
+                }
+        }
+
+        schedule_prompt_transition (plugin);
+}
+
 static void
 display_normal (ply_boot_splash_plugin_t *plugin)
 {
         pause_views (plugin);
-        if (plugin->state != PLY_BOOT_SPLASH_DISPLAY_NORMAL)
-                hide_prompt (plugin);
+        if (plugin->state != PLY_BOOT_SPLASH_DISPLAY_NORMAL) {
+                if (prompt_is_animated (plugin))
+                        start_prompt_transition (plugin, PROMPT_TRANSITION_RESET);
+                else
+                        hide_prompt (plugin);
+        }
 
         plugin->state = PLY_BOOT_SPLASH_DISPLAY_NORMAL;
 
@@ -2299,8 +2620,12 @@ display_password (ply_boot_splash_plugin_t *plugin,
                   int                       bullets)
 {
         pause_views (plugin);
-        if (plugin->state == PLY_BOOT_SPLASH_DISPLAY_NORMAL)
-                stop_animation (plugin);
+        if (plugin->state == PLY_BOOT_SPLASH_DISPLAY_NORMAL) {
+                if (prompt_is_animated (plugin))
+                        start_prompt_transition (plugin, PROMPT_TRANSITION_IN);
+                else
+                        stop_animation (plugin);
+        }
 
         plugin->state = PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY;
         show_prompt (plugin, prompt, NULL, bullets);
@@ -2319,8 +2644,12 @@ display_question (ply_boot_splash_plugin_t *plugin,
                   const char               *entry_text)
 {
         pause_views (plugin);
-        if (plugin->state == PLY_BOOT_SPLASH_DISPLAY_NORMAL)
-                stop_animation (plugin);
+        if (plugin->state == PLY_BOOT_SPLASH_DISPLAY_NORMAL) {
+                if (prompt_is_animated (plugin))
+                        start_prompt_transition (plugin, PROMPT_TRANSITION_IN);
+                else
+                        stop_animation (plugin);
+        }
 
         plugin->state = PLY_BOOT_SPLASH_DISPLAY_QUESTION_ENTRY;
         show_prompt (plugin, prompt, entry_text, -1);

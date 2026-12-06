@@ -23,3 +23,19 @@ ply_entry_bullets_test = executable('ply-entry-bullets-test',
 )
 
 test('ply-entry-bullets', ply_entry_bullets_test)
+
+ply_easing_test = executable('ply-easing-test',
+  'ply-easing-test.c',
+  dependencies: libply_splash_graphics_deps + [libply_splash_graphics_dep],
+  include_directories: config_h_inc,
+)
+
+test('ply-easing', ply_easing_test)
+
+ply_entry_animation_test = executable('ply-entry-animation-test',
+  'ply-entry-animation-test.c',
+  dependencies: libply_splash_graphics_deps + [libply_splash_graphics_dep],
+  include_directories: config_h_inc,
+)
+
+test('ply-entry-animation', ply_entry_animation_test)
