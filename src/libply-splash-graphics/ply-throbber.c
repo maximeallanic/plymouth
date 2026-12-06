@@ -72,6 +72,7 @@ struct _ply_throbber
         long                 x, y;
         long                 width, height;
         double               start_time, now;
+        double               duration;
 
         int                  frame_number;
         uint32_t             is_stopped : 1;
@@ -102,6 +103,7 @@ ply_throbber_new (const char *image_dir,
         throbber->frame_area.x = 0;
         throbber->frame_area.y = 0;
         throbber->frame_number = 0;
+        throbber->duration = THROBBER_DURATION;
 
         return throbber;
 }
@@ -136,6 +138,29 @@ ply_throbber_free (ply_throbber_t *throbber)
         free (throbber);
 }
 
+void
+ply_throbber_set_duration (ply_throbber_t *throbber,
+                           double          seconds)
+{
+        /* A loop needs a positive length: anything else keeps the current one */
+        if (!(seconds > 0.0))
+                return;
+
+        throbber->duration = seconds;
+}
+
+static int
+ply_throbber_get_frame_number_at_time (ply_throbber_t *throbber,
+                                       int             number_of_frames,
+                                       double          time)
+{
+        double percent_in_sequence;
+
+        percent_in_sequence = fmod (time, throbber->duration) / throbber->duration;
+
+        return (int) (number_of_frames * percent_in_sequence);
+}
+
 static bool
 animate_at_time (ply_throbber_t *throbber,
                  double          time)
@@ -143,7 +168,6 @@ animate_at_time (ply_throbber_t *throbber,
         int number_of_frames;
         ply_pixel_buffer_t *const *frames;
         bool should_continue;
-        double percent_in_sequence;
         int last_frame_number;
 
         number_of_frames = ply_array_get_size (throbber->frames);
@@ -152,9 +176,10 @@ animate_at_time (ply_throbber_t *throbber,
                 return true;
 
         should_continue = true;
-        percent_in_sequence = fmod (time, THROBBER_DURATION) / THROBBER_DURATION;
         last_frame_number = throbber->frame_number;
-        throbber->frame_number = (int) (number_of_frames * percent_in_sequence);
+        throbber->frame_number = ply_throbber_get_frame_number_at_time (throbber,
+                                                                        number_of_frames,
+                                                                        time);
 
         if (throbber->stop_trigger != NULL) {
                 /* If we are trying to stop, make sure we don't skip the last

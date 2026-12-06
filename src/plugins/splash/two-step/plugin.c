@@ -179,6 +179,9 @@ struct _ply_boot_splash_plugin
         long                                progress_bar_height;
         uint32_t                            progress_bar_bg_color;
         uint32_t                            progress_bar_fg_color;
+        uint32_t                            progress_bar_has_rounded_ends : 1;
+        uint32_t                            show_prompt_text : 1;
+        double                              throbber_duration;
 
         double                              show_animation_fraction;
         progress_function_t                 progress_function;
@@ -248,9 +251,13 @@ view_new (ply_boot_splash_plugin_t *plugin,
         ply_progress_bar_set_colors (view->progress_bar,
                                      plugin->progress_bar_fg_color,
                                      plugin->progress_bar_bg_color);
+        ply_progress_bar_set_rounded_ends (view->progress_bar,
+                                           plugin->progress_bar_has_rounded_ends);
 
         view->throbber = ply_throbber_new (plugin->animation_dir,
                                            "throbber-");
+        if (plugin->throbber_duration > 0.0)
+                ply_throbber_set_duration (view->throbber, plugin->throbber_duration);
 
         view->label = ply_label_new ();
         ply_label_set_font (view->label, plugin->font);
@@ -988,6 +995,33 @@ view_show_prompt_on_console_viewer (view_t     *view,
         ply_console_viewer_print (view->console_viewer, "_");
 }
 
+/* ShowPromptText=false hides the text of password prompts only: a question
+ * cannot be answered without its text.
+ */
+static bool
+prompt_text_is_shown (ply_boot_splash_plugin_t *plugin)
+{
+        if (plugin->state != PLY_BOOT_SPLASH_DISPLAY_PASSWORD_ENTRY)
+                return true;
+
+        return plugin->show_prompt_text;
+}
+
+/* The text of the prompt label for this prompt, or NULL when the label must
+ * be hidden: no text, or a password prompt with ShowPromptText=false. The
+ * label is then hidden rather than left as is, so the text of an earlier
+ * question never stays on the password screen.
+ */
+static const char *
+prompt_label_text (ply_boot_splash_plugin_t *plugin,
+                   const char               *prompt)
+{
+        if (!prompt_text_is_shown (plugin) || prompt == NULL || prompt[0] == '\0')
+                return NULL;
+
+        return prompt;
+}
+
 static void
 view_show_prompt (view_t     *view,
                   const char *prompt,
@@ -1053,7 +1087,8 @@ view_show_prompt (view_t     *view,
 
         dialog_bottom = view->dialog_area.y + view->dialog_area.height;
 
-        if (prompt != NULL && prompt[0]) {
+        prompt = prompt_label_text (plugin, prompt);
+        if (prompt != NULL) {
                 char buf[128];
 
                 /* Strip ':' at end of prompt since we show it below the text-entry */
@@ -1080,6 +1115,8 @@ view_show_prompt (view_t     *view,
                 ply_label_show (view->label, view->display, x, y);
 
                 dialog_bottom += ply_label_get_height (view->label);
+        } else {
+                ply_label_hide (view->label);
         }
 
         if (show_keyboard_indicators) {
@@ -1337,6 +1374,23 @@ create_plugin (ply_key_file_t *key_file)
                 ply_key_file_get_ulong (key_file, "two-step",
                                         "ProgressBarHeight",
                                         PROGRESS_BAR_HEIGHT);
+        plugin->progress_bar_has_rounded_ends =
+                ply_key_file_get_bool (key_file, "two-step", "ProgressBarRoundedEnds");
+
+        /* Seconds per throbber loop; 0 keeps the throbber's own default */
+        plugin->throbber_duration =
+                ply_key_file_get_double (key_file, "two-step",
+                                         "ThrobberDuration", 0.0);
+
+        /* The text of password prompts shows unless the theme turns it off;
+         * the entry, lock and keyboard indicators show either way, and
+         * questions always keep their text.
+         */
+        if (ply_key_file_has_key (key_file, "two-step", "ShowPromptText"))
+                plugin->show_prompt_text =
+                        ply_key_file_get_bool (key_file, "two-step", "ShowPromptText");
+        else
+                plugin->show_prompt_text = true;
 
         load_mode_settings (plugin, key_file, "boot-up", PLY_BOOT_SPLASH_MODE_BOOT_UP);
         load_mode_settings (plugin, key_file, "shutdown", PLY_BOOT_SPLASH_MODE_SHUTDOWN);

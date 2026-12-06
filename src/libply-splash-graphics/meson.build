@@ -38,6 +38,8 @@ libply_splash_graphics_dep = declare_dependency(
   include_directories: include_directories('.'),
 )
 
+subdir('tests')
+
 libply_splash_graphics_headers = files(
   'ply-animation.h',
   'ply-capslock-icon.h',

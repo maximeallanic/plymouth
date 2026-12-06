@@ -13,3 +13,5 @@ two_step_plugin = shared_module('two-step',
   install: true,
   install_dir: plymouth_plugin_path,
 )
+
+subdir('tests')

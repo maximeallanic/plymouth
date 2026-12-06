@@ -63,6 +63,8 @@ double ply_progress_bar_get_fraction_done (ply_progress_bar_t *bar);
 void ply_progress_bar_set_colors (ply_progress_bar_t *bar,
                                   uint32_t            fg_color,
                                   uint32_t            bg_color);
+void ply_progress_bar_set_rounded_ends (ply_progress_bar_t *bar,
+                                        bool                rounded);
 #endif
 
 #endif /* PLY_PROGRESS_BAR_H */

@@ -39,6 +39,8 @@ ply_throbber_t *ply_throbber_new (const char *image_dir,
 void ply_throbber_free (ply_throbber_t *throbber);
 
 bool ply_throbber_load (ply_throbber_t *throbber);
+void ply_throbber_set_duration (ply_throbber_t *throbber,
+                                double          seconds);
 bool ply_throbber_start (ply_throbber_t      *throbber,
                          ply_event_loop_t    *loop,
                          ply_pixel_display_t *display,
