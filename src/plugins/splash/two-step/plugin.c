@@ -1051,7 +1051,7 @@ view_show_prompt (view_t     *view,
                 ply_label_set_text (view->label, prompt);
 
                 /* We center the prompt in the middle and use 80% of the horizontal space */
-                int label_width = screen_width * 100 / 80;
+                int label_width = screen_width * 80 / 100;
                 ply_label_set_alignment (view->label, PLY_LABEL_ALIGN_CENTER);
                 ply_label_set_width (view->label, label_width);
 
