@@ -1,3 +1,14 @@
+> **This is a mirror of [Plymouth](https://gitlab.freedesktop.org/plymouth/plymouth) with patch branches.** Plymouth develops on
+> gitlab.freedesktop.org, where I have no account yet, so the merge requests are waiting there to be posted.
+>
+> - `main`: upstream main (56aff91f).
+> - `key-file-locale`, `prompt-label-width`: one proposed change each, on top of `main` (`meson test` passes on both together).
+> - `m3e/26.134.222-1`: Plymouth 26.134.222 as packaged by Debian (26.134.222-1) plus ten patches for a Pixel-style
+>   boot theme. They are not proposed: theme keys and an animated PIN prompt for one design (`two-step-*`), a built-in
+>   display option (`drm-*`), and fixes still to be rebased on main. `label-freetype` duplicates upstream MR !521.
+>
+> Written with an AI assistant (Claude), tested on one machine.
+
 ![header image](ply_header.svg "header image")
 ## Overview
 Plymouth is an application that runs very early in the boot process (even before the root filesystem is mounted!) that provides a graphical boot animation while the boot process happens in the background.
