@@ -1022,6 +1022,24 @@ prompt_label_text (ply_boot_splash_plugin_t *plugin,
         return prompt;
 }
 
+/* 80 % of the screen width. It was screen_width * 100 / 80, i.e. 125 %: the
+ * label then started left of the screen (negative x), which label-pango
+ * tolerates but label-freetype, the only label plugin in the initrd, does not
+ * draw at all, so questions showed no text there.
+ */
+static int
+prompt_label_width (unsigned long screen_width)
+{
+        return screen_width * 80 / 100;
+}
+
+/* Left edge of the centred prompt label */
+static int
+prompt_label_x (unsigned long screen_width)
+{
+        return (screen_width - prompt_label_width (screen_width)) / 2;
+}
+
 static void
 view_show_prompt (view_t     *view,
                   const char *prompt,
@@ -1102,14 +1120,14 @@ view_show_prompt (view_t     *view,
                 ply_label_set_text (view->label, prompt);
 
                 /* We center the prompt in the middle and use 80% of the horizontal space */
-                int label_width = screen_width * 100 / 80;
+                int label_width = prompt_label_width (screen_width);
                 ply_label_set_alignment (view->label, PLY_LABEL_ALIGN_CENTER);
                 ply_label_set_width (view->label, label_width);
 
                 /* Add 10 pixels padding between text-entry field and prompt */
                 dialog_bottom += 10;
 
-                x = (screen_width - label_width) / 2;
+                x = prompt_label_x (screen_width);
                 y = dialog_bottom;
 
                 ply_label_show (view->label, view->display, x, y);

@@ -118,5 +118,9 @@ main (void)
                 "ShowPromptText=true shows the password prompt text");
         destroy_plugin (plugin);
 
+        /* The prompt label fits the screen: 80 % wide, centred */
+        expect (prompt_label_width (2256) == 1804, "prompt label is 80 % of a 2256 px screen");
+        expect (prompt_label_x (2256) == 226, "prompt label starts 226 px from the left of a 2256 px screen");
+
         return failures == 0 ? 0 : 1;
 }
