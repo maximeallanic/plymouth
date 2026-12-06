@@ -47,6 +47,14 @@ bool ply_key_file_has_key (ply_key_file_t *key_file,
 char *ply_key_file_get_value (ply_key_file_t *key_file,
                               const char     *group_name,
                               const char     *key);
+/* Like ply_key_file_get_value (), but prefers key[locale] for the locale of
+ * the environment (LANGUAGE, LC_ALL, LC_MESSAGES, LANG), as the Desktop Entry
+ * specification does, then falls back to the plain key.  Returns a newly
+ * allocated string or NULL.
+ */
+char *ply_key_file_get_locale_value (ply_key_file_t *key_file,
+                                     const char     *group_name,
+                                     const char     *key);
 /* Note this returns false for non existing keys */
 bool ply_key_file_get_bool (ply_key_file_t *key_file,
                             const char     *group_name,

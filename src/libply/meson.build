@@ -57,3 +57,5 @@ libply_headers = files(
 install_headers(libply_headers,
   install_dir: get_option('includedir') / 'plymouth-1' / 'ply',
 )
+
+subdir('tests')
