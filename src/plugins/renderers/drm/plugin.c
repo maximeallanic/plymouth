@@ -27,8 +27,10 @@
 
 #include <arpa/inet.h>
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <string.h>
 #include <stdbool.h>
@@ -133,6 +135,14 @@ typedef struct
         bool                        uses_hw_rotation;
         bool                        is_non_desktop;
 } ply_output_t;
+
+static bool
+output_is_builtin (const ply_output_t *output)
+{
+        return output->connector_type == DRM_MODE_CONNECTOR_LVDS ||
+               output->connector_type == DRM_MODE_CONNECTOR_eDP ||
+               output->connector_type == DRM_MODE_CONNECTOR_DSI;
+}
 
 struct _ply_renderer_backend
 {
@@ -644,10 +654,7 @@ ply_renderer_head_new (ply_renderer_backend_t *backend,
          * Note all outputs are enumerated before this info is used, so if
          * there is a builtin display then that will override things.
          */
-        if (!backend->panel_info_set ||
-            output->connector_type == DRM_MODE_CONNECTOR_LVDS ||
-            output->connector_type == DRM_MODE_CONNECTOR_eDP ||
-            output->connector_type == DRM_MODE_CONNECTOR_DSI) {
+        if (!backend->panel_info_set || output_is_builtin (output)) {
                 backend->panel_width = output->mode.hdisplay;
                 backend->panel_height = output->mode.vdisplay;
                 backend->panel_rotation = output->rotation;
@@ -1421,6 +1428,77 @@ check_simpledrm_resolution (ply_renderer_backend_t *backend,
         return true;
 }
 
+/* True when an ACPI lid reports "closed". No lid, or no ACPI button driver,
+ * counts as open.
+ */
+static bool
+lid_is_closed (void)
+{
+        DIR *dir;
+        struct dirent *entry;
+        bool closed = false;
+
+        dir = opendir ("/proc/acpi/button/lid");
+        if (dir == NULL)
+                return false;
+
+        while (!closed && (entry = readdir (dir)) != NULL) {
+                char path[PATH_MAX];
+                char state[64] = "";
+                FILE *file;
+
+                if (entry->d_name[0] == '.')
+                        continue;
+
+                snprintf (path, sizeof(path), "/proc/acpi/button/lid/%s/state", entry->d_name);
+                file = fopen (path, "re");
+                if (file == NULL)
+                        continue;
+
+                if (fgets (state, sizeof(state), file) != NULL && strstr (state, "closed") != NULL)
+                        closed = true;
+                fclose (file);
+        }
+        closedir (dir);
+
+        return closed;
+}
+
+/* With plymouth.builtin-display-only on the kernel command line, show the
+ * splash on the builtin panel alone while it is connected and its lid is
+ * open; external outputs are left untouched. Without a usable builtin panel
+ * every output is used, so a docked laptop with its lid closed still shows
+ * the splash (and any password prompt) on its external monitors.
+ */
+static void
+drop_external_outputs_if_builtin_only (ply_output_t *outputs,
+                                       int           outputs_len)
+{
+        bool has_builtin = false;
+        int i;
+
+        if (!ply_kernel_command_line_has_argument ("plymouth.builtin-display-only"))
+                return;
+
+        for (i = 0; i < outputs_len; i++) {
+                if (outputs[i].connected && output_is_builtin (&outputs[i]))
+                        has_builtin = true;
+        }
+
+        if (!has_builtin || lid_is_closed ())
+                return;
+
+        for (i = 0; i < outputs_len; i++) {
+                if (!outputs[i].connected || output_is_builtin (&outputs[i]))
+                        continue;
+
+                ply_trace ("builtin-display-only: ignoring external connector %u",
+                           outputs[i].connector_id);
+                outputs[i].connected = false;
+                outputs[i].controller_id = 0;
+        }
+}
+
 /* Update our outputs array to match the hardware state and
  * create and/or remove heads as necessary.
  * Returns true if any heads were modified.
@@ -1455,7 +1533,11 @@ create_heads_for_active_connectors (ply_renderer_backend_t *backend,
                         free (outputs);
                         return false;
                 }
+        }
 
+        drop_external_outputs_if_builtin_only (outputs, outputs_len);
+
+        for (i = 0; i < outputs_len; i++) {
                 if (check_if_output_has_changed (backend, &outputs[i]))
                         changed = true;
 
