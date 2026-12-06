@@ -375,6 +375,125 @@ ply_key_file_get_value (ply_key_file_t *key_file,
         return raw_value ? strdup (raw_value) : NULL;
 }
 
+static const char *
+ply_key_file_get_messages_locale (void)
+{
+        const char *names[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+        size_t i;
+
+        for (i = 0; i < sizeof (names) / sizeof (names[0]); i++) {
+                const char *value = getenv (names[i]);
+
+                if (value != NULL && value[0] != '\0')
+                        return value;
+        }
+
+        return NULL;
+}
+
+static bool
+ply_key_file_locale_is_c (const char *locale)
+{
+        return locale == NULL ||
+               strcmp (locale, "C") == 0 ||
+               strcmp (locale, "POSIX") == 0;
+}
+
+/* Looks up the keys derived from one locale name, in the order of the Desktop
+ * Entry specification: ll_CC@mod, ll_CC, ll@mod, ll.  The encoding is dropped.
+ */
+static const char *
+ply_key_file_get_value_for_locale_name (ply_key_file_t *key_file,
+                                        const char     *group_name,
+                                        const char     *key,
+                                        const char     *name,
+                                        size_t          name_length)
+{
+        char *copy, *language, *territory, *modifier, *encoding, *candidate;
+        const char *value = NULL;
+        size_t candidate_size;
+        int i;
+
+        copy = strndup (name, name_length);
+        if (copy == NULL)
+                return NULL;
+
+        language = copy;
+        modifier = strchr (copy, '@');
+        if (modifier != NULL)
+                *modifier++ = '\0';
+        encoding = strchr (copy, '.');
+        if (encoding != NULL)
+                *encoding = '\0';
+        territory = strchr (copy, '_');
+        if (territory != NULL)
+                *territory++ = '\0';
+
+        candidate_size = strlen (key) + name_length + 4;
+        candidate = malloc (candidate_size);
+        if (candidate == NULL || language[0] == '\0') {
+                free (candidate);
+                free (copy);
+                return NULL;
+        }
+
+        for (i = 0; i < 4 && value == NULL; i++) {
+                bool use_territory = i < 2;
+                bool use_modifier = (i % 2) == 0;
+
+                if ((use_territory && territory == NULL) ||
+                    (use_modifier && modifier == NULL))
+                        continue;
+
+                snprintf (candidate, candidate_size, "%s[%s%s%s%s%s]", key, language,
+                          use_territory ? "_" : "", use_territory ? territory : "",
+                          use_modifier ? "@" : "", use_modifier ? modifier : "");
+                value = ply_key_file_get_raw_value (key_file, group_name, candidate);
+        }
+
+        free (candidate);
+        free (copy);
+        return value;
+}
+
+char *
+ply_key_file_get_locale_value (ply_key_file_t *key_file,
+                               const char     *group_name,
+                               const char     *key)
+{
+        const char *locale = ply_key_file_get_messages_locale ();
+        const char *language = getenv ("LANGUAGE");
+        const char *value = NULL;
+
+        if (!ply_key_file_locale_is_c (locale)) {
+                const char *name = language ? language : "";
+
+                /* Like gettext, LANGUAGE takes precedence over the locale
+                 * unless the locale is C or POSIX. */
+                while (value == NULL && *name != '\0') {
+                        size_t length = strcspn (name, ":");
+
+                        if (length == 1 && name[0] == 'C')
+                                break;
+                        if (length > 0)
+                                value = ply_key_file_get_value_for_locale_name (key_file, group_name, key,
+                                                                                name, length);
+                        name += length;
+                        if (*name == ':')
+                                name++;
+                }
+
+                if (value == NULL)
+                        value = ply_key_file_get_value_for_locale_name (key_file, group_name, key,
+                                                                        locale, strlen (locale));
+        }
+
+        if (value == NULL)
+                value = ply_key_file_get_raw_value (key_file, group_name, key);
+
+        return value ? strdup (value) : NULL;
+}
+
 bool
 ply_key_file_get_bool (ply_key_file_t *key_file,
                        const char     *group,

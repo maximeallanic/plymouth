@@ -254,6 +254,113 @@ test_groupless_file_uses_null_group (void)
         return true;
 }
 
+static void
+set_locale_environment (const char *lc_all,
+                        const char *lc_messages,
+                        const char *lang,
+                        const char *language)
+{
+        const char *names[] = { "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE" };
+        const char *values[] = { lc_all, lc_messages, lang, language };
+
+        for (size_t i = 0; i < 4; i++) {
+                if (values[i] != NULL)
+                        setenv (names[i], values[i], 1);
+                else
+                        unsetenv (names[i]);
+        }
+}
+
+static bool
+locale_value_is (ply_key_file_t *key_file,
+                 const char     *key,
+                 const char     *expected)
+{
+        char *value;
+        bool matches;
+
+        value = ply_key_file_get_locale_value (key_file, "Group", key);
+        matches = (value == NULL && expected == NULL) ||
+                  (value != NULL && expected != NULL && strcmp (value, expected) == 0);
+        free (value);
+
+        return matches;
+}
+
+static bool
+test_locale_value_follows_desktop_entry_rules (void)
+{
+        static const char contents[] =
+                "[Group]\n"
+                "Title=Installing Updates...\n"
+                "Title[fr]=Installation des mises \303\240 jour\342\200\246\n"
+                "Title[sr@latin]=Instaliranje\n"
+                "Title[pt_BR]=Instalando\n";
+        static const char french[] = "Installation des mises \303\240 jour\342\200\246";
+        char path[64];
+        ply_key_file_t *key_file;
+        bool passed = false;
+
+        PLY_TEST_ASSERT (write_fixture (contents, path));
+        key_file = ply_key_file_new (path);
+        PLY_TEST_ASSERT (ply_key_file_load (key_file));
+
+        set_locale_environment (NULL, NULL, "fr_FR.UTF-8", NULL);
+        if (!locale_value_is (key_file, "Title", french))
+                goto out;
+
+        set_locale_environment (NULL, NULL, "sr_RS.UTF-8@latin", NULL);
+        if (!locale_value_is (key_file, "Title", "Instaliranje"))
+                goto out;
+
+        /* LANGUAGE takes precedence over the locale, as with gettext */
+        set_locale_environment (NULL, NULL, "fr_FR.UTF-8", "pt_BR:pt");
+        if (!locale_value_is (key_file, "Title", "Instalando"))
+                goto out;
+
+        /* ... except for the C and POSIX locales */
+        set_locale_environment ("C", NULL, "fr_FR.UTF-8", "fr");
+        if (!locale_value_is (key_file, "Title", "Installing Updates..."))
+                goto out;
+
+        set_locale_environment ("POSIX", NULL, NULL, "fr");
+        if (!locale_value_is (key_file, "Title", "Installing Updates..."))
+                goto out;
+
+        /* LC_ALL, then LC_MESSAGES, then LANG; an empty variable is unset */
+        set_locale_environment (NULL, "fr_CA.UTF-8", "de_DE.UTF-8", NULL);
+        if (!locale_value_is (key_file, "Title", french))
+                goto out;
+
+        set_locale_environment ("de_DE.UTF-8", "fr_CA.UTF-8", "fr_FR.UTF-8", NULL);
+        if (!locale_value_is (key_file, "Title", "Installing Updates..."))
+                goto out;
+
+        set_locale_environment ("", "fr_CA.UTF-8", NULL, NULL);
+        if (!locale_value_is (key_file, "Title", french))
+                goto out;
+
+        /* fall back to the plain key, and to nothing for a missing key */
+        set_locale_environment (NULL, NULL, "de_DE.UTF-8", NULL);
+        if (!locale_value_is (key_file, "Title", "Installing Updates..."))
+                goto out;
+
+        set_locale_environment (NULL, NULL, NULL, "fr");
+        if (!locale_value_is (key_file, "Title", "Installing Updates..."))
+                goto out;
+
+        set_locale_environment (NULL, NULL, "fr_FR.UTF-8", NULL);
+        if (!locale_value_is (key_file, "Missing", NULL))
+                goto out;
+
+        passed = true;
+out:
+        set_locale_environment ("C", NULL, NULL, NULL);
+        ply_key_file_free (key_file);
+        unlink (path);
+        return passed;
+}
+
 static bool
 test_foreach_visits_grouped_entries (void)
 {
@@ -292,6 +399,7 @@ static const ply_test_case_t test_cases[] =
         PLY_TEST_CASE (test_typed_accessors_handle_defaults),
         PLY_TEST_CASE (test_groupless_file_uses_null_group),
         PLY_TEST_CASE (test_foreach_visits_grouped_entries),
+        PLY_TEST_CASE (test_locale_value_follows_desktop_entry_rules),
 };
 
 PLY_TEST_MAIN (test_cases)
